@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Container Packing Planner 集装箱装箱规划</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <h1 data-i18n="title">Container Packing Planner</h1>
+    <p data-i18n="subtitle"></p>
+  </div>
+  <div class="header-actions">
+    <div class="lang-toggle" role="group" aria-label="Language">
+      <button type="button" data-lang="en">EN</button>
+      <button type="button" data-lang="zh">中文</button>
+      <button type="button" data-lang="both">EN+中文</button>
+    </div>
+    <button type="button" id="btnTemplate" class="btn">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>
+      <span data-i18n="template">Packing list template</span>
+    </button>
+    <button type="button" id="btnUpload" class="btn">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>
+      <span data-i18n="upload">Upload packing list</span>
+    </button>
+    <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" hidden>
+    <button type="button" id="btnExcel" class="btn" data-i18n="exportExcel">Export Excel</button>
+    <button type="button" id="btnPdf" class="btn" data-i18n="exportPdf">Export PDF</button>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="panel controls">
+    <h2 data-i18n="container">Container</h2>
+    <label class="field">
+      <span data-i18n="containerType">Container type</span>
+      <select id="containerType">
+        <option value="20GP">20GP</option>
+        <option value="40GP">40GP</option>
+        <option value="40HQ" selected>40HQ</option>
+        <option value="45HQ">45HQ</option>
+        <option value="custom" data-i18n="custom">Custom</option>
+      </select>
+    </label>
+    <div id="customDims" class="grid3" hidden>
+      <label class="field"><span data-i18n="lengthCm">Length (cm)</span><input type="number" id="custL" value="1203" min="1"></label>
+      <label class="field"><span data-i18n="widthCm">Width (cm)</span><input type="number" id="custW" value="235" min="1"></label>
+      <label class="field"><span data-i18n="heightCm">Height (cm)</span><input type="number" id="custH" value="270" min="1"></label>
+      <label class="field"><span data-i18n="doorWCm">Door width (cm)</span><input type="number" id="custDoorW" value="234" min="1"></label>
+      <label class="field"><span data-i18n="doorHCm">Door height (cm)</span><input type="number" id="custDoorH" value="258" min="1"></label>
+      <label class="field"><span data-i18n="payloadKg">Max payload (kg)</span><input type="number" id="custPayload" value="26500" min="1"></label>
+    </div>
+    <p id="containerInfo" class="muted"></p>
+
+    <div class="section-head">
+      <h2 data-i18n="cargo">Cargo</h2>
+      <div class="btn-row">
+        <button type="button" id="btnAddCarton" class="btn small" data-i18n="addCarton">+ Carton</button>
+        <button type="button" id="btnAddPallet" class="btn small" data-i18n="addPallet">+ Pallet</button>
+        <button type="button" id="btnStarter" class="btn small" data-i18n="starter">Starter example</button>
+        <button type="button" id="btnClear" class="btn small danger" data-i18n="clear">Clear</button>
+      </div>
+    </div>
+    <div id="dropzone" class="dropzone" data-i18n="dropzone">Drop a packing list (.xlsx / .csv) here</div>
+    <div class="table-wrap">
+      <table id="cargoTable">
+        <thead><tr id="cargoHead"></tr></thead>
+        <tbody id="cargoBody"></tbody>
+      </table>
+    </div>
+    <p class="muted" data-i18n="topLoadHint"></p>
+
+    <div class="section-head">
+      <h2 data-i18n="couriers">Courier comparison</h2>
+      <button type="button" id="btnAddQuote" class="btn small" data-i18n="addQuote">+ Quote</button>
+    </div>
+    <p class="muted" data-i18n="courierHint"></p>
+    <div class="table-wrap">
+      <table id="courierTable">
+        <thead><tr id="courierHead"></tr></thead>
+        <tbody id="courierBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel viewer">
+    <div class="viewer-head">
+      <h2 data-i18n="plan3d">3D packing plan</h2>
+      <div class="btn-row">
+        <button type="button" class="btn small" data-view="iso" data-i18n="viewIso">3D</button>
+        <button type="button" class="btn small" data-view="top" data-i18n="viewTop">Top</button>
+        <button type="button" class="btn small" data-view="side" data-i18n="viewSide">Side</button>
+        <button type="button" class="btn small" data-view="door" data-i18n="viewDoor">Door</button>
+        <label class="check"><input type="checkbox" id="chkWalls" checked> <span data-i18n="walls">Walls</span></label>
+        <label class="check"><input type="checkbox" id="chkXray"> <span data-i18n="xray">X-ray</span></label>
+      </div>
+    </div>
+    <div id="scene"></div>
+    <p id="pickedInfo" class="muted"></p>
+
+    <h2 data-i18n="stats">Statistics</h2>
+    <div id="stats" class="stats"></div>
+
+    <h2 data-i18n="checks">Checks</h2>
+    <div id="checks" class="checks"></div>
+
+    <h2 data-i18n="unpacked">Unpacked units</h2>
+    <div id="unpackedList" class="muted"></div>
+  </section>
+</main>
+
+<div id="importModal" class="modal" hidden>
+  <div class="modal-card">
+    <h2 data-i18n="importTitle">Import packing list</h2>
+    <p id="importFileName" class="muted"></p>
+    <div id="importMapping" class="mapping"></div>
+    <div class="grid3">
+      <label class="field"><span data-i18n="dimUnit">Dimension unit</span>
+        <select id="importDimUnit">
+          <option value="cm">cm</option><option value="mm">mm</option>
+          <option value="m">m</option><option value="inch">inch</option>
+        </select></label>
+      <label class="field"><span data-i18n="weightUnit">Weight unit</span>
+        <select id="importWeightUnit">
+          <option value="kg">kg</option><option value="g">g</option>
+          <option value="lb">lb</option><option value="t">t</option>
+        </select></label>
+      <fieldset class="field radio-field">
+        <legend data-i18n="loadMode">Load mode</legend>
+        <label><input type="radio" name="loadMode" value="replace" checked> <span data-i18n="replace">Replace cargo</span></label>
+        <label><input type="radio" name="loadMode" value="append"> <span data-i18n="append">Append</span></label>
+      </fieldset>
+    </div>
+    <h3 data-i18n="preview">Preview</h3>
+    <div class="table-wrap"><table id="importPreview"></table></div>
+    <p id="importSummary" class="muted"></p>
+    <div class="btn-row modal-actions">
+      <button type="button" id="btnImportCancel" class="btn" data-i18n="cancel">Cancel</button>
+      <button type="button" id="btnImportConfirm" class="btn primary" data-i18n="confirmLoad">Load cargo</button>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

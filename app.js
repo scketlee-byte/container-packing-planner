@@ -1,0 +1,1025 @@
+'use strict';
+/* Container Packing Planner 集装箱装箱规划
+   Standalone static web app: container selection, carton/pallet cargo,
+   3D packing plan with door/weight/support/top-load checks, packing-list
+   import (Excel/CSV, English/Chinese headers), Excel/PDF export and
+   courier quote comparison. No build step; open via any static server. */
+
+// ---------------------------------------------------------------- constants
+// Internal dimensions, door opening (cm) and max payload (kg).
+// Values are the commonly published figures; carriers vary slightly.
+var CONTAINERS = {
+  '20GP': { L: 589.8,  W: 235.2, H: 239.3, doorW: 234, doorH: 228, payload: 28200 },
+  '40GP': { L: 1203.2, W: 235.2, H: 239.3, doorW: 234, doorH: 228, payload: 26700 },
+  '40HQ': { L: 1203.2, W: 235.2, H: 269.8, doorW: 234, doorH: 258, payload: 26500 },
+  '45HQ': { L: 1355.6, W: 235.2, H: 269.8, doorW: 234, doorH: 258, payload: 27600 }
+};
+var MIN_SUPPORT = 0.65; // minimum fraction of a unit's base that must be supported
+var PALETTE = ['#3b82f6', '#f59e0b', '#10b981', '#ef4444', '#8b5cf6', '#ec4899',
+               '#14b8a6', '#f97316', '#6366f1', '#84cc16', '#06b6d4', '#a855f7'];
+
+// ---------------------------------------------------------------- i18n
+var I18N = {
+  title: ['Container Packing Planner', '集装箱装箱规划'],
+  subtitle: ['3D packing plans with door, weight, support and top-load checks',
+             '3D 装箱方案，含柜门、重量、支撑与承重检查'],
+  template: ['Packing list template', '装箱单模板'],
+  upload: ['Upload packing list', '上传装箱单'],
+  exportExcel: ['Export Excel', '导出 Excel'],
+  exportPdf: ['Export PDF', '导出 PDF'],
+  container: ['Container', '集装箱'],
+  containerType: ['Container type', '柜型'],
+  custom: ['Custom', '自定义'],
+  lengthCm: ['Length (cm)', '长 (cm)'], widthCm: ['Width (cm)', '宽 (cm)'],
+  heightCm: ['Height (cm)', '高 (cm)'],
+  doorWCm: ['Door width (cm)', '柜门宽 (cm)'], doorHCm: ['Door height (cm)', '柜门高 (cm)'],
+  payloadKg: ['Max payload (kg)', '最大载重 (kg)'],
+  internal: ['Internal', '内尺寸'], door: ['Door', '柜门'], payload: ['Payload', '载重'],
+  cargo: ['Cargo', '货物'],
+  addCarton: ['+ Carton', '+ 纸箱'], addPallet: ['+ Pallet', '+ 托盘'],
+  starter: ['Starter example', '示例货物'], clear: ['Clear', '清空'],
+  dropzone: ['Drop a packing list (.xlsx / .csv) here', '将装箱单 (.xlsx / .csv) 拖到这里'],
+  topLoadHint: ['Max top load = weight allowed on top of one unit; blank/0 means no limit. Pallets only rotate around the vertical axis.',
+                '最大承重 = 单件上方允许的重量；空白/0 表示不限。托盘仅可水平旋转。'],
+  name: ['Item name', '品名'], type: ['Type', '类型'],
+  carton: ['Carton', '纸箱'], pallet: ['Pallet', '托盘'],
+  length: ['L (cm)', '长 (cm)'], width: ['W (cm)', '宽 (cm)'], height: ['H (cm)', '高 (cm)'],
+  qty: ['Qty', '箱数'], unitWeight: ['Unit weight (kg)', '单箱毛重 (kg)'],
+  maxTopLoad: ['Max top load (kg)', '最大承重 (kg)'], rotate: ['Rotate', '可旋转'],
+  couriers: ['Courier comparison', '快递/货代比价'],
+  courierHint: ['Enter quotes you received; ranking uses packed volume. Chargeable kg = max(actual kg, CBM × 167). No live rates are fetched.',
+                '填入你收到的报价；按已装体积排名。计费重 = max(实际重, CBM × 167)。不获取实时运价。'],
+  addQuote: ['+ Quote', '+ 报价'], carrier: ['Carrier', '承运商'],
+  price: ['Price', '价格'], transitDays: ['Transit (days)', '时效（天）'],
+  cheapest: ['Cheapest', '最便宜'], fastest: ['Fastest', '最快'],
+  costPerCbm: ['Cost / CBM', '每 CBM 成本'], costPerKg: ['Cost / chargeable kg', '每计费公斤成本'],
+  chargeableKg: ['Chargeable kg', '计费重 (kg)'],
+  plan3d: ['3D packing plan', '3D 装箱方案'],
+  viewIso: ['3D', '3D'], viewTop: ['Top', '俯视'], viewSide: ['Side', '侧视'], viewDoor: ['Door', '柜门'],
+  walls: ['Walls', '柜壁'], xray: ['X-ray', '透视'],
+  stats: ['Statistics', '统计'], checks: ['Checks', '检查'],
+  utilisation: ['Volume utilisation', '体积利用率'],
+  packedUnits: ['Packed units', '已装件数'], totalUnits: ['Total units', '总件数'],
+  packedWeight: ['Packed weight', '已装重量'], totalWeight: ['Total weight', '总重量'],
+  packedVolume: ['Packed volume', '已装体积'], cog: ['Centre of gravity (L/W/H %)', '重心（长/宽/高 %）'],
+  pass: ['Pass', '通过'], warn: ['Warning', '警告'], fail: ['Fail', '不通过'],
+  doorCheck: ['Door clearance', '柜门通过'], weightCheck: ['Weight limit', '重量限制'],
+  supportCheck: ['Base support', '底部支撑'], topLoadCheck: ['Top load', '顶部承重'],
+  fitCheck: ['All units fit', '全部装入'],
+  unpacked: ['Unpacked units', '未装入件数'],
+  noneUnpacked: ['Everything is packed.', '全部已装入。'],
+  reasonDoor: ['does not fit through the door', '无法通过柜门'],
+  reasonWeight: ['would exceed payload', '超出载重'],
+  reasonSpace: ['no space left', '空间不足'],
+  importTitle: ['Import packing list', '导入装箱单'],
+  dimUnit: ['Dimension unit', '尺寸单位'], weightUnit: ['Weight unit', '重量单位'],
+  loadMode: ['Load mode', '导入方式'], replace: ['Replace cargo', '替换货物'],
+  append: ['Append', '追加'], preview: ['Preview', '预览'],
+  cancel: ['Cancel', '取消'], confirmLoad: ['Load cargo', '载入货物'],
+  notMapped: ['— not mapped —', '— 未映射 —'],
+  fieldName: ['Item name', '品名'], fieldType: ['Type', '类型'],
+  fieldLength: ['Length', '长'], fieldWidth: ['Width', '宽'], fieldHeight: ['Height', '高'],
+  fieldSize: ['Combined size (LxWxH)', '合并尺寸 (长x宽x高)'],
+  fieldQty: ['Quantity', '箱数'], fieldUnitWeight: ['Unit weight', '单箱毛重'],
+  fieldTotalWeight: ['Total weight', '总毛重'], fieldMaxTopLoad: ['Max top load', '最大承重'],
+  rowsReady: ['cargo lines ready to load', '行货物可载入'],
+  xlsMessage: ['Legacy .xls files are not supported. Please save the file as .xlsx or .csv and upload again.',
+               '不支持旧版 .xls 文件，请另存为 .xlsx 或 .csv 后重新上传。'],
+  noRows: ['No cargo rows could be read. Check the column mapping and units.',
+           '未能读取货物行，请检查列映射与单位。'],
+  clickHint: ['Drag to orbit, scroll to zoom, click a unit for details.',
+              '拖动旋转，滚轮缩放，点击货物查看详情。']
+};
+var langMode = 'both'; // 'en' | 'zh' | 'both'
+function t(key) {
+  var pair = I18N[key];
+  if (!pair) return key;
+  if (langMode === 'en') return pair[0];
+  if (langMode === 'zh') return pair[1];
+  return pair[0] === pair[1] ? pair[0] : pair[0] + ' ' + pair[1];
+}
+
+// ---------------------------------------------------------------- state
+function starterCargo() {
+  return [
+    { name: 'Cartons A 纸箱A', type: 'carton', L: 60, W: 40, H: 40, qty: 120, weight: 12, maxTopLoad: 60, rotate: true },
+    { name: 'Cartons B 纸箱B', type: 'carton', L: 50, W: 40, H: 30, qty: 80, weight: 8, maxTopLoad: 40, rotate: true },
+    { name: 'Pallet goods 托盘货', type: 'pallet', L: 120, W: 100, H: 150, qty: 4, weight: 450, maxTopLoad: 0, rotate: true }
+  ];
+}
+var state = {
+  containerType: '40HQ',
+  custom: { L: 1203, W: 235, H: 270, doorW: 234, doorH: 258, payload: 26500 },
+  cargo: starterCargo(),
+  couriers: [
+    { carrier: 'Carrier A', price: 1200, days: 28 },
+    { carrier: 'Carrier B', price: 1450, days: 21 }
+  ],
+  result: null
+};
+function currentContainer() {
+  if (state.containerType === 'custom') return state.custom;
+  return CONTAINERS[state.containerType];
+}
+
+// ---------------------------------------------------------------- packer
+// Pure logic (no DOM) so it can be unit-tested under Node.
+// Coordinates: x = length from the front wall, y = width, z = height (cm).
+function orientations(item) {
+  var d = [item.L, item.W, item.H], out = [], seen = {};
+  function add(a, b, c) {
+    var k = a + 'x' + b + 'x' + c;
+    if (!seen[k]) { seen[k] = 1; out.push([a, b, c]); }
+  }
+  if (!item.rotate) { add(d[0], d[1], d[2]); return out; }
+  if (item.type === 'pallet') { add(d[0], d[1], d[2]); add(d[1], d[0], d[2]); return out; }
+  var idx = [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]];
+  for (var i = 0; i < idx.length; i++) add(d[idx[i][0]], d[idx[i][1]], d[idx[i][2]]);
+  return out;
+}
+// A unit fits through the door if its two smaller sides fit the door opening.
+function fitsDoor(item, box) {
+  var s = [item.L, item.W, item.H].sort(function (a, b) { return a - b; });
+  return s[0] <= box.doorH + 1e-6 && s[1] <= box.doorW + 1e-6;
+}
+function overlapArea(ax, ay, adx, ady, bx, by, bdx, bdy) {
+  var ox = Math.min(ax + adx, bx + bdx) - Math.max(ax, bx);
+  var oy = Math.min(ay + ady, by + bdy) - Math.max(ay, by);
+  return (ox > 0 && oy > 0) ? ox * oy : 0;
+}
+// Support ratio + supporting boxes for a footprint at height z.
+function supportInfo(placedByTop, x, y, dx, dy, z) {
+  if (z <= 1e-6) return { ratio: 1, supporters: [] };
+  var cands = placedByTop[Math.round(z * 10)] || [];
+  var area = 0, supporters = [];
+  for (var i = 0; i < cands.length; i++) {
+    var p = cands[i];
+    var ov = overlapArea(x, y, dx, dy, p.x, p.y, p.dx, p.dy);
+    if (ov > 0) { area += ov; supporters.push({ box: p, area: ov }); }
+  }
+  return { ratio: Math.min(1, area / (dx * dy)), supporters: supporters };
+}
+function topLoadOk(supporters, weight, footprint) {
+  for (var i = 0; i < supporters.length; i++) {
+    var b = supporters[i].box;
+    if (b.maxTopLoad > 0) {
+      var add = weight * (supporters[i].area / footprint);
+      if (b.loadOn + add > b.maxTopLoad + 1e-6) return false;
+    }
+  }
+  return true;
+}
+function pruneSpaces(spaces) {
+  // Drop spaces fully contained in another space.
+  var keep = [];
+  for (var i = 0; i < spaces.length; i++) {
+    var a = spaces[i], contained = false;
+    for (var j = 0; j < spaces.length; j++) {
+      if (i === j) continue;
+      var b = spaces[j];
+      if (a.x >= b.x - 1e-6 && a.y >= b.y - 1e-6 && a.z >= b.z - 1e-6 &&
+          a.x + a.dx <= b.x + b.dx + 1e-6 && a.y + a.dy <= b.y + b.dy + 1e-6 &&
+          a.z + a.dz <= b.z + b.dz + 1e-6) { contained = true; break; }
+    }
+    if (!contained) keep.push(a);
+  }
+  return keep;
+}
+// One packing run with a given unit ordering + placement scoring.
+function packRun(units, box, scoreMode) {
+  var spaces = [{ x: 0, y: 0, z: 0, dx: box.L, dy: box.W, dz: box.H }];
+  var placed = [], placedByTop = {}, unpacked = [], packedWeight = 0;
+  for (var u = 0; u < units.length; u++) {
+    var unit = units[u], item = unit.item;
+    if (!fitsDoor(item, box)) { unpacked.push({ unit: unit, reason: 'door' }); continue; }
+    if (packedWeight + item.weight > box.payload + 1e-6) {
+      unpacked.push({ unit: unit, reason: 'weight' }); continue;
+    }
+    var oris = orientations(item), best = null;
+    for (var s = 0; s < spaces.length; s++) {
+      var sp = spaces[s];
+      for (var o = 0; o < oris.length; o++) {
+        var dx = oris[o][0], dy = oris[o][1], dz = oris[o][2];
+        if (dx > sp.dx + 1e-6 || dy > sp.dy + 1e-6 || dz > sp.dz + 1e-6) continue;
+        var sup = supportInfo(placedByTop, sp.x, sp.y, dx, dy, sp.z);
+        if (sup.ratio < MIN_SUPPORT - 1e-6) continue;
+        if (!topLoadOk(sup.supporters, item.weight, dx * dy)) continue;
+        var waste = sp.dx * sp.dy * sp.dz - dx * dy * dz;
+        var score = scoreMode === 'bestfit'
+          ? waste + sp.z * 1000
+          : sp.z * 1e7 + sp.x * 1e3 + waste / 1e4;
+        if (!best || score < best.score) {
+          best = { score: score, space: sp, dx: dx, dy: dy, dz: dz, sup: sup };
+        }
+      }
+    }
+    if (!best) { unpacked.push({ unit: unit, reason: 'space' }); continue; }
+    var sp2 = best.space;
+    var boxPlaced = {
+      itemIndex: unit.itemIndex, unitIndex: unit.unitIndex, name: item.name,
+      type: item.type, x: sp2.x, y: sp2.y, z: sp2.z,
+      dx: best.dx, dy: best.dy, dz: best.dz,
+      weight: item.weight, maxTopLoad: item.maxTopLoad || 0,
+      loadOn: 0, support: best.sup.ratio
+    };
+    // Charge this unit's weight to the boxes directly beneath it.
+    best.sup.supporters.forEach(function (spt) {
+      spt.box.loadOn += item.weight * (spt.area / (best.dx * best.dy));
+    });
+    placed.push(boxPlaced);
+    var topKey = Math.round((sp2.z + best.dz) * 10);
+    (placedByTop[topKey] = placedByTop[topKey] || []).push(boxPlaced);
+    packedWeight += item.weight;
+    // Guillotine-split the used space into right / front / top remainders.
+    spaces.splice(spaces.indexOf(sp2), 1);
+    var rx = sp2.dx - best.dx, ry = sp2.dy - best.dy, rz = sp2.dz - best.dz;
+    function addSpace(x, y, z, dx, dy, dz) {
+      if (dx > 0.01 && dy > 0.01 && dz > 0.01) spaces.push({ x: x, y: y, z: z, dx: dx, dy: dy, dz: dz });
+    }
+    if (rx >= ry) {
+      addSpace(sp2.x + best.dx, sp2.y, sp2.z, rx, sp2.dy, sp2.dz);
+      addSpace(sp2.x, sp2.y + best.dy, sp2.z, best.dx, ry, sp2.dz);
+    } else {
+      addSpace(sp2.x, sp2.y + best.dy, sp2.z, sp2.dx, ry, sp2.dz);
+      addSpace(sp2.x + best.dx, sp2.y, sp2.z, rx, best.dy, sp2.dz);
+    }
+    addSpace(sp2.x, sp2.y, sp2.z + best.dz, best.dx, best.dy, rz);
+    if (spaces.length > 1200) spaces = pruneSpaces(spaces);
+  }
+  var volume = 0;
+  placed.forEach(function (p) { volume += p.dx * p.dy * p.dz; });
+  return { placed: placed, unpacked: unpacked, packedWeight: packedWeight, packedVolume: volume };
+}
+// Try several orderings and keep the run that packs the most volume.
+function packCargo(cargo, box) {
+  var units = [];
+  cargo.forEach(function (item, i) {
+    var qty = Math.max(0, Math.floor(item.qty) || 0);
+    for (var q = 0; q < qty; q++) units.push({ item: item, itemIndex: i, unitIndex: q + 1 });
+  });
+  var vol = function (u) { return u.item.L * u.item.W * u.item.H; };
+  var strategies = [
+    { sort: function (a, b) { return vol(b) - vol(a); }, mode: 'lowz' },
+    { sort: function (a, b) { return (b.item.L * b.item.W) - (a.item.L * a.item.W); }, mode: 'bestfit' },
+    { sort: function (a, b) { return b.item.weight - a.item.weight || vol(b) - vol(a); }, mode: 'lowz' },
+    { sort: function (a, b) { return b.item.H - a.item.H || vol(b) - vol(a); }, mode: 'bestfit' }
+  ];
+  var best = null;
+  strategies.forEach(function (st) {
+    var ordered = units.slice().sort(st.sort);
+    var run = packRun(ordered, box, st.mode);
+    if (!best || run.packedVolume > best.packedVolume + 1e-6 ||
+        (Math.abs(run.packedVolume - best.packedVolume) <= 1e-6 &&
+         run.placed.length > best.placed.length)) best = run;
+  });
+  // Statistics + checks
+  var totalUnits = units.length;
+  var totalWeight = 0, totalVolume = 0;
+  cargo.forEach(function (item) {
+    totalWeight += item.weight * item.qty;
+    totalVolume += item.L * item.W * item.H * item.qty;
+  });
+  var cogW = 0, cogX = 0, cogY = 0, cogZ = 0, minSupport = 1, maxTopRatio = 0;
+  best.placed.forEach(function (p) {
+    var w = p.weight > 0 ? p.weight : p.dx * p.dy * p.dz / 1e6;
+    cogW += w; cogX += w * (p.x + p.dx / 2); cogY += w * (p.y + p.dy / 2); cogZ += w * (p.z + p.dz / 2);
+    if (p.z > 0) minSupport = Math.min(minSupport, p.support);
+    if (p.maxTopLoad > 0) maxTopRatio = Math.max(maxTopRatio, p.loadOn / p.maxTopLoad);
+  });
+  var doorFail = cargo.filter(function (item) { return item.qty > 0 && !fitsDoor(item, box); });
+  return {
+    placed: best.placed, unpacked: best.unpacked,
+    packedWeight: best.packedWeight, packedVolume: best.packedVolume,
+    totalUnits: totalUnits, totalWeight: totalWeight, totalVolume: totalVolume,
+    utilisation: box.L * box.W * box.H > 0 ? best.packedVolume / (box.L * box.W * box.H) : 0,
+    cog: cogW > 0 ? { x: cogX / cogW / box.L, y: cogY / cogW / box.W, z: cogZ / cogW / box.H } : null,
+    minSupport: best.placed.length ? minSupport : 1,
+    maxTopRatio: maxTopRatio, doorFail: doorFail
+  };
+}
+
+// ---------------------------------------------------------------- import
+// Header keywords per field (English + Chinese). Matching is substring-based
+// on the lower-cased header text; order matters (total weight before unit).
+var HEADER_KEYS = [
+  ['totalWeight', ['total gross', 'total weight', '总毛重', '总重', '合计重量', 'gross weight total']],
+  ['unitWeight', ['unit gross', 'unit weight', 'g.w./ctn', 'gw/ctn', '单箱毛重', '每箱毛重', '单件毛重', '毛重', 'gross weight', 'weight']],
+  ['maxTopLoad', ['max top load', 'top load', '最大承重', '承重', 'stacking']],
+  ['size', ['size', 'dimensions', 'dimension', '规格', '尺寸', '长x宽x高', '长×宽×高', 'l×w×h', 'lxwxh']],
+  ['length', ['length', '长']],
+  ['width', ['width', '宽']],
+  ['height', ['height', '高']],
+  ['qty', ['qty', 'quantity', 'cartons', 'ctns', '箱数', '件数', '数量', '托盘数']],
+  ['type', ['type', '类型', '包装']],
+  ['name', ['item name', 'description', 'product', '品名', '货物名称', '名称', 'item']]
+];
+var IMPORT_FIELDS = ['name', 'type', 'length', 'width', 'height', 'size',
+                     'qty', 'unitWeight', 'totalWeight', 'maxTopLoad'];
+function matchHeader(header) {
+  var h = String(header == null ? '' : header).toLowerCase().trim();
+  if (!h) return null;
+  for (var i = 0; i < HEADER_KEYS.length; i++) {
+    var keys = HEADER_KEYS[i][1];
+    for (var k = 0; k < keys.length; k++) {
+      if (h.indexOf(keys[k]) !== -1) return HEADER_KEYS[i][0];
+    }
+  }
+  return null;
+}
+function detectUnit(headers, kind) {
+  var text = headers.join(' ').toLowerCase();
+  if (kind === 'dim') {
+    if (/\bmm\b|毫米/.test(text)) return 'mm';
+    if (/inch|英寸|"/.test(text)) return 'inch';
+    if (/\(m\)|（m）|米/.test(text)) return 'm';
+    return 'cm';
+  }
+  if (/\blbs?\b|磅/.test(text)) return 'lb';
+  if (/\(t\)|（t）|吨/.test(text)) return 't';
+  if (/\(g\)|（g）|克/.test(text)) return 'g';
+  return 'kg';
+}
+var DIM_FACTOR = { cm: 1, mm: 0.1, m: 100, inch: 2.54 };
+var WEIGHT_FACTOR = { kg: 1, g: 0.001, lb: 0.453592, t: 1000 };
+function parseNumber(v) {
+  if (typeof v === 'number') return v;
+  if (v == null) return NaN;
+  var n = parseFloat(String(v).replace(/,/g, ''));
+  return isNaN(n) ? NaN : n;
+}
+function parseSize(v) {
+  if (v == null) return null;
+  var parts = String(v).split(/[x×*]/i).map(parseNumber).filter(function (n) { return !isNaN(n); });
+  return parts.length >= 3 ? parts.slice(0, 3) : null;
+}
+function isTotalRow(cells) {
+  var text = cells.map(function (c) { return String(c == null ? '' : c); }).join(' ').toLowerCase();
+  return /合计|总计|总计|total/.test(text) && !/\d+\s*[x×*]\s*\d+/.test(text);
+}
+// Find the header row: the row (within the first 12) with most matched fields.
+function findHeaderRow(rows) {
+  var bestIdx = 0, bestScore = -1;
+  for (var i = 0; i < Math.min(rows.length, 12); i++) {
+    var seen = {}, score = 0;
+    (rows[i] || []).forEach(function (cell) {
+      var f = matchHeader(cell);
+      if (f && !seen[f]) { seen[f] = 1; score++; }
+    });
+    if (score > bestScore) { bestScore = score; bestIdx = i; }
+  }
+  return bestIdx;
+}
+function autoMapping(headers) {
+  var mapping = {};
+  IMPORT_FIELDS.forEach(function (f) { mapping[f] = -1; });
+  headers.forEach(function (h, i) {
+    var f = matchHeader(h);
+    if (f && mapping[f] === -1) mapping[f] = i;
+  });
+  return mapping;
+}
+// Convert sheet rows (arrays) into cargo items using a column mapping.
+function rowsToCargo(rows, headerIdx, mapping, dimUnit, weightUnit) {
+  var df = DIM_FACTOR[dimUnit] || 1, wf = WEIGHT_FACTOR[weightUnit] || 1;
+  var items = [];
+  for (var r = headerIdx + 1; r < rows.length; r++) {
+    var row = rows[r] || [];
+    if (row.every(function (c) { return c == null || String(c).trim() === ''; })) continue;
+    if (isTotalRow(row)) continue;
+    var get = function (field) { return mapping[field] >= 0 ? row[mapping[field]] : null; };
+    var L = parseNumber(get('length')) * df;
+    var W = parseNumber(get('width')) * df;
+    var H = parseNumber(get('height')) * df;
+    if (!(L > 0 && W > 0 && H > 0)) {
+      var size = parseSize(get('size'));
+      if (size) { L = size[0] * df; W = size[1] * df; H = size[2] * df; }
+    }
+    if (!(L > 0 && W > 0 && H > 0)) continue;
+    var qty = Math.round(parseNumber(get('qty')));
+    if (!(qty > 0)) qty = 1;
+    var unitW = parseNumber(get('unitWeight'));
+    var totalW = parseNumber(get('totalWeight'));
+    var weight = 0;
+    if (!isNaN(unitW)) weight = unitW * wf;
+    else if (!isNaN(totalW)) weight = (totalW * wf) / qty;
+    var typeText = String(get('type') == null ? '' : get('type')).toLowerCase();
+    var name = String(get('name') == null ? '' : get('name')).trim();
+    items.push({
+      name: name || ('Item ' + (items.length + 1)),
+      type: /pallet|托盘|栈板/.test(typeText) ? 'pallet' : 'carton',
+      L: round2(L), W: round2(W), H: round2(H), qty: qty,
+      weight: round2(weight),
+      maxTopLoad: round2(Math.max(0, parseNumber(get('maxTopLoad')) * wf) || 0),
+      rotate: true
+    });
+  }
+  // Merge identical lines.
+  var merged = [], index = {};
+  items.forEach(function (item) {
+    var k = [item.name, item.type, item.L, item.W, item.H, item.weight, item.maxTopLoad].join('|');
+    if (index[k] != null) merged[index[k]].qty += item.qty;
+    else { index[k] = merged.length; merged.push(item); }
+  });
+  return merged;
+}
+function round2(n) { return Math.round(n * 100) / 100; }
+
+// Blank bilingual template whose headers auto-match the upload above.
+function templateSheets() {
+  var headers = ['Item Name 品名', 'Type 类型', 'Length 长 (cm)', 'Width 宽 (cm)',
+                 'Height 高 (cm)', 'Qty 箱数', 'Unit Gross Weight 单箱毛重 (kg)',
+                 'Max Top Load 最大承重 (kg)', 'SKU', 'Remarks 备注'];
+  var sheet = [headers,
+    ['Example cartons 示例纸箱 (delete 删除)', 'Carton 纸箱', 60, 40, 40, 100, 12, 60, '', ''],
+    ['Example pallet 示例托盘 (delete 删除)', 'Pallet 托盘', 120, 100, 150, 4, 450, '', '', '']];
+  for (var i = 0; i < 20; i++) sheet.push(['', 'Carton 纸箱', '', '', '', '', '', '', '', '']);
+  var instructions = [
+    ['How to use 使用说明'],
+    ['1. Fill one row per cargo line. Dimensions in cm, weights in kg.',
+     '1. 每行填写一种货物，尺寸单位 cm，重量单位 kg。'],
+    ['2. Type: Carton 纸箱 or Pallet 托盘. Max Top Load may be left blank (no limit).',
+     '2. 类型填 Carton 纸箱 或 Pallet 托盘；最大承重可留空（表示不限）。'],
+    ['3. Delete the two example rows, save as .xlsx or .csv, then upload it in the Container Packing Planner.',
+     '3. 删除两行示例，保存为 .xlsx 或 .csv，再上传到集装箱装箱规划工具。']
+  ];
+  return { 'Packing List 装箱单': sheet, 'Instructions 使用说明': instructions };
+}
+
+// ---------------------------------------------------------------- DOM UI
+var $ = function (id) { return document.getElementById(id); };
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+function fmt(n, digits) {
+  return Number(n || 0).toLocaleString(undefined, {
+    minimumFractionDigits: digits || 0, maximumFractionDigits: digits || 0 });
+}
+function applyI18n() {
+  document.querySelectorAll('[data-i18n]').forEach(function (el) {
+    el.textContent = t(el.getAttribute('data-i18n'));
+  });
+  document.querySelectorAll('.lang-toggle button').forEach(function (btn) {
+    btn.classList.toggle('active', btn.getAttribute('data-lang') === langMode);
+  });
+  document.title = t('title');
+}
+function renderContainerInfo() {
+  var c = currentContainer();
+  $('customDims').hidden = state.containerType !== 'custom';
+  $('containerInfo').textContent =
+    t('internal') + ': ' + fmt(c.L, 1) + ' × ' + fmt(c.W, 1) + ' × ' + fmt(c.H, 1) + ' cm · ' +
+    t('door') + ': ' + fmt(c.doorW) + ' × ' + fmt(c.doorH) + ' cm · ' +
+    t('payload') + ': ' + fmt(c.payload) + ' kg · ' +
+    fmt(c.L * c.W * c.H / 1e6, 1) + ' CBM';
+}
+function renderCargoTable() {
+  $('cargoHead').innerHTML = ['', t('name'), t('type'), t('length'), t('width'),
+    t('height'), t('qty'), t('unitWeight'), t('maxTopLoad'), t('rotate'), '']
+    .map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('');
+  $('cargoBody').innerHTML = state.cargo.map(function (item, i) {
+    function num(field, step) {
+      return '<input type="number" min="0" step="' + (step || 'any') + '" data-i="' + i +
+        '" data-f="' + field + '" value="' + esc(item[field]) + '">';
+    }
+    return '<tr>' +
+      '<td><span class="swatch" style="background:' + PALETTE[i % PALETTE.length] + '"></span></td>' +
+      '<td><input class="name" type="text" data-i="' + i + '" data-f="name" value="' + esc(item.name) + '"></td>' +
+      '<td><select data-i="' + i + '" data-f="type">' +
+        '<option value="carton"' + (item.type === 'carton' ? ' selected' : '') + '>' + esc(t('carton')) + '</option>' +
+        '<option value="pallet"' + (item.type === 'pallet' ? ' selected' : '') + '>' + esc(t('pallet')) + '</option>' +
+      '</select></td>' +
+      '<td>' + num('L') + '</td><td>' + num('W') + '</td><td>' + num('H') + '</td>' +
+      '<td>' + num('qty', '1') + '</td><td>' + num('weight') + '</td><td>' + num('maxTopLoad') + '</td>' +
+      '<td><input type="checkbox" data-i="' + i + '" data-f="rotate"' + (item.rotate ? ' checked' : '') + '></td>' +
+      '<td><button type="button" class="btn small danger" data-del="' + i + '">×</button></td></tr>';
+  }).join('');
+}
+function chargeableKg(result) {
+  return Math.max(result.packedWeight, result.packedVolume / 1e6 * 167);
+}
+function renderCouriers() {
+  var r = state.result, cbm = r ? r.packedVolume / 1e6 : 0;
+  var chg = r ? chargeableKg(r) : 0;
+  var valid = state.couriers.filter(function (q) { return q.price > 0; });
+  var cheapest = valid.length ? Math.min.apply(null, valid.map(function (q) { return q.price; })) : null;
+  var fastest = valid.length ? Math.min.apply(null, valid.map(function (q) { return q.days || 1e9; })) : null;
+  $('courierHead').innerHTML = [t('carrier'), t('price'), t('transitDays'),
+    t('costPerCbm'), t('costPerKg'), '']
+    .map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('');
+  $('courierBody').innerHTML = state.couriers.map(function (q, i) {
+    var badges = '';
+    if (q.price > 0 && q.price === cheapest) badges += '<span class="badge cheapest">' + esc(t('cheapest')) + '</span>';
+    if (q.price > 0 && q.days > 0 && q.days === fastest) badges += '<span class="badge fastest">' + esc(t('fastest')) + '</span>';
+    return '<tr>' +
+      '<td><input class="carrier" type="text" data-qi="' + i + '" data-f="carrier" value="' + esc(q.carrier) + '">' + badges + '</td>' +
+      '<td><input type="number" min="0" step="any" data-qi="' + i + '" data-f="price" value="' + esc(q.price) + '"></td>' +
+      '<td><input type="number" min="0" step="any" data-qi="' + i + '" data-f="days" value="' + esc(q.days) + '"></td>' +
+      '<td>' + (cbm > 0 && q.price > 0 ? fmt(q.price / cbm, 2) : '—') + '</td>' +
+      '<td>' + (chg > 0 && q.price > 0 ? fmt(q.price / chg, 2) : '—') + '</td>' +
+      '<td><button type="button" class="btn small danger" data-qdel="' + i + '">×</button></td></tr>';
+  }).join('');
+}
+function checkRows(result, box) {
+  var rows = [];
+  rows.push({
+    label: t('doorCheck'),
+    status: result.doorFail.length ? 'fail' : 'pass',
+    detail: result.doorFail.length
+      ? result.doorFail.map(function (i) { return i.name; }).join(', ') + ' — ' + t('reasonDoor')
+      : fmt(box.doorW) + ' × ' + fmt(box.doorH) + ' cm'
+  });
+  var wRatio = box.payload > 0 ? result.totalWeight / box.payload : 0;
+  rows.push({
+    label: t('weightCheck'),
+    status: wRatio > 1 ? 'fail' : (wRatio > 0.9 ? 'warn' : 'pass'),
+    detail: fmt(result.totalWeight) + ' / ' + fmt(box.payload) + ' kg (' + fmt(wRatio * 100, 1) + '%)'
+  });
+  rows.push({
+    label: t('supportCheck'),
+    status: result.minSupport >= 0.8 ? 'pass' : 'warn',
+    detail: t('supportCheck') + ' ≥ ' + fmt(MIN_SUPPORT * 100) + '%, min ' + fmt(result.minSupport * 100) + '%'
+  });
+  rows.push({
+    label: t('topLoadCheck'),
+    status: result.maxTopRatio > 1 ? 'fail' : (result.maxTopRatio > 0.8 ? 'warn' : 'pass'),
+    detail: result.maxTopRatio > 0 ? 'max ' + fmt(result.maxTopRatio * 100) + '%' : '—'
+  });
+  rows.push({
+    label: t('fitCheck'),
+    status: result.unpacked.length === 0 ? 'pass' : 'warn',
+    detail: fmt(result.placed.length) + ' / ' + fmt(result.totalUnits)
+  });
+  return rows;
+}
+function renderStatsAndChecks() {
+  var r = state.result, box = currentContainer();
+  var stats = [
+    [t('utilisation'), fmt(r.utilisation * 100, 1) + '%'],
+    [t('packedUnits'), fmt(r.placed.length) + ' / ' + fmt(r.totalUnits)],
+    [t('packedVolume'), fmt(r.packedVolume / 1e6, 2) + ' CBM'],
+    [t('packedWeight'), fmt(r.packedWeight) + ' kg'],
+    [t('totalWeight'), fmt(r.totalWeight) + ' kg'],
+    [t('chargeableKg'), fmt(chargeableKg(r)) + ' kg'],
+    [t('cog'), r.cog ? [r.cog.x, r.cog.y, r.cog.z].map(function (v) {
+      return fmt(v * 100) + '%'; }).join(' / ') : '—']
+  ];
+  $('stats').innerHTML = stats.map(function (s) {
+    return '<div class="stat"><div class="k">' + esc(s[0]) + '</div><div class="v">' + esc(s[1]) + '</div></div>';
+  }).join('');
+  $('checks').innerHTML = checkRows(r, box).map(function (row) {
+    return '<div class="check-row ' + row.status + '"><span class="dot"></span>' +
+      '<span class="label">' + esc(row.label) + '</span>' +
+      '<span>' + esc(t(row.status)) + '</span>' +
+      '<span class="detail">' + esc(row.detail) + '</span></div>';
+  }).join('');
+  if (!r.unpacked.length) {
+    $('unpackedList').textContent = t('noneUnpacked');
+  } else {
+    var byKey = {};
+    r.unpacked.forEach(function (u) {
+      var k = u.unit.item.name + '|' + u.reason;
+      byKey[k] = (byKey[k] || 0) + 1;
+    });
+    $('unpackedList').innerHTML = Object.keys(byKey).map(function (k) {
+      var parts = k.split('|');
+      var reasonKey = parts[1] === 'door' ? 'reasonDoor' : parts[1] === 'weight' ? 'reasonWeight' : 'reasonSpace';
+      return '<div>' + esc(parts[0]) + ' × ' + byKey[k] + ' — ' + esc(t(reasonKey)) + '</div>';
+    }).join('');
+  }
+}
+
+// ---------------------------------------------------------------- 3D view
+var three = null;
+function initThree() {
+  var el = $('scene');
+  var renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(window.devicePixelRatio || 1);
+  el.appendChild(renderer.domElement);
+  var scene = new THREE.Scene();
+  var camera = new THREE.PerspectiveCamera(45, 1, 0.1, 200);
+  var controls = new THREE.OrbitControls(camera, renderer.domElement);
+  scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+  var sun = new THREE.DirectionalLight(0xffffff, 0.7);
+  sun.position.set(8, 14, 6);
+  scene.add(sun);
+  var group = new THREE.Group();
+  scene.add(group);
+  three = { renderer: renderer, scene: scene, camera: camera, controls: controls, group: group, meshes: [] };
+  function resize() {
+    var w = el.clientWidth, h = el.clientHeight;
+    renderer.setSize(w, h);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  }
+  window.addEventListener('resize', resize);
+  resize();
+  (function animate() {
+    requestAnimationFrame(animate);
+    controls.update();
+    renderer.render(scene, camera);
+  })();
+  renderer.domElement.addEventListener('click', function (ev) {
+    var rect = renderer.domElement.getBoundingClientRect();
+    var mouse = new THREE.Vector2(
+      ((ev.clientX - rect.left) / rect.width) * 2 - 1,
+      -((ev.clientY - rect.top) / rect.height) * 2 + 1);
+    var ray = new THREE.Raycaster();
+    ray.setFromCamera(mouse, camera);
+    var hits = ray.intersectObjects(three.meshes);
+    if (hits.length) {
+      var p = hits[0].object.userData.placed;
+      $('pickedInfo').textContent = p.name + ' #' + p.unitIndex + ' · ' +
+        fmt(p.dx) + '×' + fmt(p.dy) + '×' + fmt(p.dz) + ' cm · ' + fmt(p.weight) + ' kg · x/y/z ' +
+        fmt(p.x) + '/' + fmt(p.y) + '/' + fmt(p.z) + ' cm';
+    }
+  });
+}
+function renderScene() {
+  if (!three) return;
+  var box = currentContainer(), r = state.result;
+  while (three.group.children.length) {
+    var child = three.group.children.pop();
+    three.group.remove(child);
+    if (child.geometry) child.geometry.dispose();
+    if (child.material) child.material.dispose();
+  }
+  three.meshes = [];
+  var L = box.L / 100, W = box.W / 100, H = box.H / 100;
+  // Container walls + edges (door at +x end).
+  var walls = new THREE.Mesh(
+    new THREE.BoxGeometry(L, H, W),
+    new THREE.MeshBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.08, side: THREE.BackSide, depthWrite: false }));
+  walls.position.set(0, H / 2, 0);
+  walls.visible = $('chkWalls').checked;
+  three.group.add(walls);
+  var edges = new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(L, H, W)),
+    new THREE.LineBasicMaterial({ color: 0x475569 }));
+  edges.position.copy(walls.position);
+  three.group.add(edges);
+  var floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(L, W),
+    new THREE.MeshBasicMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.5 }));
+  floor.rotation.x = -Math.PI / 2;
+  three.group.add(floor);
+  var xray = $('chkXray').checked;
+  r.placed.forEach(function (p) {
+    var geo = new THREE.BoxGeometry(p.dx / 100, p.dz / 100, p.dy / 100);
+    var mat = new THREE.MeshLambertMaterial({
+      color: new THREE.Color(PALETTE[p.itemIndex % PALETTE.length]),
+      transparent: xray, opacity: xray ? 0.35 : 1
+    });
+    var mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set((p.x + p.dx / 2) / 100 - L / 2, (p.z + p.dz / 2) / 100, (p.y + p.dy / 2) / 100 - W / 2);
+    mesh.userData.placed = p;
+    three.group.add(mesh);
+    three.meshes.push(mesh);
+    var e = new THREE.LineSegments(
+      new THREE.EdgesGeometry(geo),
+      new THREE.LineBasicMaterial({ color: 0x1e293b, transparent: true, opacity: 0.35 }));
+    e.position.copy(mesh.position);
+    three.group.add(e);
+  });
+  three.boxDims = { L: L, W: W, H: H };
+}
+function setView(view) {
+  if (!three || !three.boxDims) return;
+  var d = three.boxDims, dist = Math.max(d.L, d.W, d.H) * 1.5 + 4;
+  var cam = three.camera;
+  if (view === 'top') cam.position.set(0, dist, 0.001);
+  else if (view === 'side') cam.position.set(0, d.H / 2, dist);
+  else if (view === 'door') cam.position.set(dist, d.H / 2, 0);
+  else cam.position.set(dist * 0.75, dist * 0.55, dist * 0.75);
+  three.controls.target.set(0, d.H / 2, 0);
+  three.controls.update();
+}
+
+// ---------------------------------------------------------------- import UI
+var importState = null; // { rows, headerIdx, headers, mapping }
+function openImport(file) {
+  if (/\.xls$/i.test(file.name) && !/\.xlsx$/i.test(file.name)) {
+    alert(t('xlsMessage'));
+    return;
+  }
+  file.arrayBuffer().then(function (buf) {
+    var wb = XLSX.read(new Uint8Array(buf), { type: 'array' });
+    // Pick the sheet whose best header row matches the most fields.
+    var best = null;
+    wb.SheetNames.forEach(function (name) {
+      var rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: null });
+      var headerIdx = findHeaderRow(rows);
+      var headers = rows[headerIdx] || [];
+      var mapping = autoMapping(headers);
+      var score = IMPORT_FIELDS.filter(function (f) { return mapping[f] >= 0; }).length;
+      if (!best || score > best.score) {
+        best = { rows: rows, headerIdx: headerIdx, headers: headers, mapping: mapping, score: score };
+      }
+    });
+    if (!best) { alert(t('noRows')); return; }
+    importState = best;
+    $('importFileName').textContent = file.name;
+    $('importDimUnit').value = detectUnit(best.headers, 'dim');
+    $('importWeightUnit').value = detectUnit(best.headers, 'weight');
+    renderImportMapping();
+    $('importModal').hidden = false;
+  }).catch(function (err) {
+    alert(t('noRows') + ' (' + err.message + ')');
+  });
+}
+function renderImportMapping() {
+  var fieldLabel = {
+    name: 'fieldName', type: 'fieldType', length: 'fieldLength', width: 'fieldWidth',
+    height: 'fieldHeight', size: 'fieldSize', qty: 'fieldQty',
+    unitWeight: 'fieldUnitWeight', totalWeight: 'fieldTotalWeight', maxTopLoad: 'fieldMaxTopLoad'
+  };
+  $('importMapping').innerHTML = IMPORT_FIELDS.map(function (field) {
+    var options = '<option value="-1">' + esc(t('notMapped')) + '</option>' +
+      importState.headers.map(function (h, i) {
+        return '<option value="' + i + '"' + (importState.mapping[field] === i ? ' selected' : '') + '>' +
+          esc(h == null || h === '' ? ('Column ' + (i + 1)) : h) + '</option>';
+      }).join('');
+    return '<label class="field"><span>' + esc(t(fieldLabel[field])) + '</span>' +
+      '<select data-map="' + field + '">' + options + '</select></label>';
+  }).join('');
+  renderImportPreview();
+}
+function importCargo() {
+  return rowsToCargo(importState.rows, importState.headerIdx, importState.mapping,
+    $('importDimUnit').value, $('importWeightUnit').value);
+}
+function renderImportPreview() {
+  var items = importCargo();
+  var head = [t('name'), t('type'), t('length'), t('width'), t('height'), t('qty'), t('unitWeight'), t('maxTopLoad')];
+  $('importPreview').innerHTML =
+    '<thead><tr>' + head.map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead>' +
+    '<tbody>' + items.slice(0, 8).map(function (item) {
+      return '<tr><td>' + esc(item.name) + '</td><td>' + esc(t(item.type)) + '</td><td>' +
+        fmt(item.L, 1) + '</td><td>' + fmt(item.W, 1) + '</td><td>' + fmt(item.H, 1) +
+        '</td><td>' + fmt(item.qty) + '</td><td>' + fmt(item.weight, 2) + '</td><td>' +
+        fmt(item.maxTopLoad, 2) + '</td></tr>';
+    }).join('') + '</tbody>';
+  $('importSummary').textContent = items.length + ' ' + t('rowsReady');
+}
+
+// ---------------------------------------------------------------- export
+function downloadWorkbook(sheets, filename) {
+  var wb = XLSX.utils.book_new();
+  Object.keys(sheets).forEach(function (name) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(sheets[name]), name.slice(0, 31));
+  });
+  XLSX.writeFile(wb, filename);
+}
+function exportExcel() {
+  var r = state.result, box = currentContainer();
+  var summary = [
+    [t('title')],
+    [t('containerType'), state.containerType === 'custom' ? t('custom') : state.containerType],
+    [t('internal') + ' (cm)', fmt(box.L, 1) + ' x ' + fmt(box.W, 1) + ' x ' + fmt(box.H, 1)],
+    [t('door') + ' (cm)', fmt(box.doorW) + ' x ' + fmt(box.doorH)],
+    [t('payload') + ' (kg)', box.payload],
+    [t('utilisation'), round2(r.utilisation * 100) + '%'],
+    [t('packedUnits'), r.placed.length + ' / ' + r.totalUnits],
+    [t('packedVolume') + ' (CBM)', round2(r.packedVolume / 1e6)],
+    [t('packedWeight') + ' (kg)', round2(r.packedWeight)],
+    [t('totalWeight') + ' (kg)', round2(r.totalWeight)],
+    [t('chargeableKg'), round2(chargeableKg(r))],
+    [t('cog'), r.cog ? [r.cog.x, r.cog.y, r.cog.z].map(function (v) {
+      return round2(v * 100) + '%'; }).join(' / ') : '']
+  ];
+  var cargo = [[t('name'), t('type'), t('length'), t('width'), t('height'), t('qty'),
+                t('unitWeight'), t('maxTopLoad'), t('rotate')]];
+  state.cargo.forEach(function (item) {
+    cargo.push([item.name, t(item.type), item.L, item.W, item.H, item.qty,
+                item.weight, item.maxTopLoad, item.rotate ? 'Y' : 'N']);
+  });
+  var placements = [[t('name'), '#', 'x (cm)', 'y (cm)', 'z (cm)',
+                     t('length'), t('width'), t('height'), t('unitWeight'),
+                     t('supportCheck') + ' %']];
+  r.placed.forEach(function (p) {
+    placements.push([p.name, p.unitIndex, round2(p.x), round2(p.y), round2(p.z),
+                     p.dx, p.dy, p.dz, p.weight, round2(p.support * 100)]);
+  });
+  r.unpacked.forEach(function (u) {
+    placements.push([u.unit.item.name, u.unit.unitIndex, t('unpacked'), u.reason]);
+  });
+  var checks = [[t('checks'), '', '']];
+  checkRows(r, box).forEach(function (row) {
+    checks.push([row.label, t(row.status), row.detail]);
+  });
+  var cbm = r.packedVolume / 1e6, chg = chargeableKg(r);
+  var couriers = [[t('carrier'), t('price'), t('transitDays'), t('costPerCbm'), t('costPerKg')]];
+  state.couriers.forEach(function (q) {
+    couriers.push([q.carrier, q.price, q.days,
+      cbm > 0 && q.price > 0 ? round2(q.price / cbm) : '',
+      chg > 0 && q.price > 0 ? round2(q.price / chg) : '']);
+  });
+  downloadWorkbook({
+    Summary: summary, Cargo: cargo, Placements: placements,
+    Checks: checks, Couriers: couriers
+  }, 'packing-plan.xlsx');
+}
+function exportPdf() {
+  // PDF load sheet is English-only (the built-in PDF font has no Chinese).
+  var r = state.result, box = currentContainer();
+  var doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4' });
+  var y = 16;
+  function line(text, size, bold) {
+    doc.setFontSize(size || 11);
+    doc.setFont('helvetica', bold ? 'bold' : 'normal');
+    doc.text(String(text), 14, y);
+    y += (size || 11) * 0.55 + 2;
+  }
+  line('Container Packing Plan - Load Sheet', 16, true);
+  line('Date: ' + new Date().toISOString().slice(0, 10));
+  line('Container: ' + (state.containerType === 'custom' ? 'Custom' : state.containerType) +
+       '  Internal ' + fmt(box.L, 1) + ' x ' + fmt(box.W, 1) + ' x ' + fmt(box.H, 1) + ' cm' +
+       '  Door ' + fmt(box.doorW) + ' x ' + fmt(box.doorH) + ' cm' +
+       '  Payload ' + fmt(box.payload) + ' kg');
+  line('Packed ' + r.placed.length + ' / ' + r.totalUnits + ' units, ' +
+       fmt(r.packedVolume / 1e6, 2) + ' CBM (' + fmt(r.utilisation * 100, 1) + '%), ' +
+       fmt(r.packedWeight) + ' kg packed / ' + fmt(r.totalWeight) + ' kg total');
+  if (r.cog) line('Centre of gravity (L/W/H): ' +
+    [r.cog.x, r.cog.y, r.cog.z].map(function (v) { return fmt(v * 100) + '%'; }).join(' / '));
+  y += 2;
+  line('Cargo', 13, true);
+  state.cargo.forEach(function (item) {
+    line('- ' + item.name + ' (' + item.type + ') ' + item.L + 'x' + item.W + 'x' + item.H +
+         ' cm x ' + item.qty + ', ' + item.weight + ' kg each' +
+         (item.maxTopLoad > 0 ? ', max top load ' + item.maxTopLoad + ' kg' : ''));
+  });
+  y += 2;
+  line('Checks', 13, true);
+  var savedLang = langMode; langMode = 'en';
+  checkRows(r, box).forEach(function (row) {
+    line('- ' + row.label + ': ' + t(row.status) + ' (' + row.detail + ')');
+  });
+  langMode = savedLang;
+  if (r.unpacked.length) {
+    y += 2;
+    line('Unpacked: ' + r.unpacked.length + ' unit(s) - see Excel export for details.');
+  }
+  try {
+    var img = three.renderer.domElement.toDataURL('image/png');
+    if (y > 170) { doc.addPage(); y = 16; }
+    doc.addImage(img, 'PNG', 14, y + 4, 182, 100);
+  } catch (e) { /* snapshot optional */ }
+  doc.save('packing-plan.pdf');
+}
+
+// ---------------------------------------------------------------- wiring
+var repackTimer = null;
+function repack() {
+  state.result = packCargo(state.cargo, currentContainer());
+  renderContainerInfo();
+  renderStatsAndChecks();
+  renderCouriers();
+  renderScene();
+}
+function repackSoon() {
+  clearTimeout(repackTimer);
+  repackTimer = setTimeout(repack, 150);
+}
+function rerenderAll() {
+  applyI18n();
+  renderCargoTable();
+  repack();
+}
+function init() {
+  try { langMode = localStorage.getItem('cpp-lang') || 'both'; } catch (e) { langMode = 'both'; }
+  if (['en', 'zh', 'both'].indexOf(langMode) === -1) langMode = 'both';
+  initThree();
+  $('pickedInfo').textContent = t('clickHint');
+  rerenderAll();
+  setView('iso');
+
+  document.querySelectorAll('.lang-toggle button').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      langMode = btn.getAttribute('data-lang');
+      try { localStorage.setItem('cpp-lang', langMode); } catch (e) { /* ignore */ }
+      rerenderAll();
+      $('pickedInfo').textContent = t('clickHint');
+    });
+  });
+  $('containerType').addEventListener('change', function (ev) {
+    state.containerType = ev.target.value;
+    repack();
+  });
+  [['custL', 'L'], ['custW', 'W'], ['custH', 'H'],
+   ['custDoorW', 'doorW'], ['custDoorH', 'doorH'], ['custPayload', 'payload']]
+  .forEach(function (pair) {
+    $(pair[0]).addEventListener('input', function (ev) {
+      state.custom[pair[1]] = parseFloat(ev.target.value) || 0;
+      repackSoon();
+    });
+  });
+  $('cargoBody').addEventListener('input', function (ev) {
+    var i = Number(ev.target.getAttribute('data-i')), f = ev.target.getAttribute('data-f');
+    if (isNaN(i) || !f) return;
+    if (f === 'name' || f === 'type') state.cargo[i][f] = ev.target.value;
+    else if (f === 'rotate') state.cargo[i][f] = ev.target.checked;
+    else state.cargo[i][f] = parseFloat(ev.target.value) || 0;
+    repackSoon();
+  });
+  $('cargoBody').addEventListener('click', function (ev) {
+    var del = ev.target.getAttribute('data-del');
+    if (del != null) { state.cargo.splice(Number(del), 1); renderCargoTable(); repack(); }
+  });
+  $('btnAddCarton').addEventListener('click', function () {
+    state.cargo.push({ name: 'Cartons 纸箱', type: 'carton', L: 60, W: 40, H: 40, qty: 10, weight: 10, maxTopLoad: 0, rotate: true });
+    renderCargoTable(); repack();
+  });
+  $('btnAddPallet').addEventListener('click', function () {
+    state.cargo.push({ name: 'Pallet 托盘', type: 'pallet', L: 120, W: 100, H: 150, qty: 1, weight: 400, maxTopLoad: 0, rotate: true });
+    renderCargoTable(); repack();
+  });
+  $('btnStarter').addEventListener('click', function () {
+    state.cargo = starterCargo(); renderCargoTable(); repack();
+  });
+  $('btnClear').addEventListener('click', function () {
+    state.cargo = []; renderCargoTable(); repack();
+  });
+  $('courierBody').addEventListener('input', function (ev) {
+    var i = Number(ev.target.getAttribute('data-qi')), f = ev.target.getAttribute('data-f');
+    if (isNaN(i) || !f) return;
+    state.couriers[i][f] = f === 'carrier' ? ev.target.value : (parseFloat(ev.target.value) || 0);
+    // Re-render badges/costs without stealing focus from the edited field.
+    clearTimeout(repackTimer);
+    repackTimer = setTimeout(function () {
+      var active = document.activeElement;
+      var key = active && active.getAttribute('data-qi') + ':' + active.getAttribute('data-f');
+      renderCouriers();
+      if (key) {
+        var again = document.querySelector('[data-qi="' + key.split(':')[0] + '"][data-f="' + key.split(':')[1] + '"]');
+        if (again) {
+        again.focus();
+        try { again.setSelectionRange(again.value.length, again.value.length); } catch (e) { /* number inputs */ }
+      }
+      }
+    }, 400);
+  });
+  $('courierBody').addEventListener('click', function (ev) {
+    var del = ev.target.getAttribute('data-qdel');
+    if (del != null) { state.couriers.splice(Number(del), 1); renderCouriers(); }
+  });
+  $('btnAddQuote').addEventListener('click', function () {
+    state.couriers.push({ carrier: '', price: 0, days: 0 });
+    renderCouriers();
+  });
+  document.querySelectorAll('[data-view]').forEach(function (btn) {
+    btn.addEventListener('click', function () { setView(btn.getAttribute('data-view')); });
+  });
+  $('chkWalls').addEventListener('change', renderScene);
+  $('chkXray').addEventListener('change', renderScene);
+  $('btnTemplate').addEventListener('click', function () {
+    downloadWorkbook(templateSheets(), 'packing-list-template.xlsx');
+  });
+  $('btnExcel').addEventListener('click', exportExcel);
+  $('btnPdf').addEventListener('click', exportPdf);
+  $('btnUpload').addEventListener('click', function () { $('fileInput').click(); });
+  $('fileInput').addEventListener('change', function (ev) {
+    if (ev.target.files[0]) openImport(ev.target.files[0]);
+    ev.target.value = '';
+  });
+  var dz = $('dropzone');
+  ['dragenter', 'dragover'].forEach(function (name) {
+    dz.addEventListener(name, function (ev) { ev.preventDefault(); dz.classList.add('drag'); });
+  });
+  ['dragleave', 'drop'].forEach(function (name) {
+    dz.addEventListener(name, function (ev) { ev.preventDefault(); dz.classList.remove('drag'); });
+  });
+  dz.addEventListener('drop', function (ev) {
+    var file = ev.dataTransfer.files && ev.dataTransfer.files[0];
+    if (file) openImport(file);
+  });
+  $('importMapping').addEventListener('change', function (ev) {
+    var field = ev.target.getAttribute('data-map');
+    if (field) { importState.mapping[field] = Number(ev.target.value); renderImportPreview(); }
+  });
+  $('importDimUnit').addEventListener('change', renderImportPreview);
+  $('importWeightUnit').addEventListener('change', renderImportPreview);
+  $('btnImportCancel').addEventListener('click', function () { $('importModal').hidden = true; });
+  $('btnImportConfirm').addEventListener('click', function () {
+    var items = importCargo();
+    if (!items.length) { alert(t('noRows')); return; }
+    var mode = document.querySelector('input[name="loadMode"]:checked').value;
+    state.cargo = mode === 'append' ? state.cargo.concat(items) : items;
+    $('importModal').hidden = true;
+    renderCargoTable();
+    repack();
+  });
+}
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+}
+// Exposed for headless tests under Node.
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    CONTAINERS: CONTAINERS, packCargo: packCargo, fitsDoor: fitsDoor,
+    findHeaderRow: findHeaderRow, autoMapping: autoMapping,
+    rowsToCargo: rowsToCargo, templateSheets: templateSheets,
+    starterCargo: starterCargo, detectUnit: detectUnit
+  };
+}
