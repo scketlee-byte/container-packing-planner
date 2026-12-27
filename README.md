@@ -1,10 +1,13 @@
 # Container Packing Planner 集装箱装箱规划
 
-A standalone web tool for planning how cartons and palletized goods fit into a
-shipping container, with an instant 3D packing plan and safety checks.
+A standalone web tool for planning how cartons and palletized goods fit into
+shipping containers, with instant 3D packing plans and safety checks. When
+one container fills up, planning automatically continues into the next
+container until the whole packing list is loaded.
 
 一个独立的网页工具，用于规划纸箱和托盘货物如何装入集装箱，
-即时生成 3D 装箱方案并做安全检查。
+即时生成 3D 装箱方案并做安全检查。一个集装箱装满后，
+会自动继续规划下一个集装箱，直到整张装箱单全部装完。
 
 ## Features 功能
 
@@ -16,6 +19,24 @@ shipping container, with an instant 3D packing plan and safety checks.
   rows. A starter example load is included and can be edited or cleared.
   纸箱与托盘：尺寸（cm）、数量、单箱毛重（kg）、最大承重、是否可旋转；
   可增删改，内置示例货物可编辑或清空。
+- **Multi-container planning 多柜规划** — the whole cargo list loads across
+  as many containers of the chosen type as needed: container 1 fills first,
+  leftover units continue into container 2, 3, … until everything is packed.
+  A banner states how many containers are needed with shipment totals, and
+  container tabs (#1, #2, … with unit count and utilisation %) switch the 3D
+  view, legend, statistics and checks per container. Cargo rows show packed
+  badges across all containers (e.g. 1500/1500). **Max containers** in
+  Packing rules (default 20) caps the plan; units left over at the limit, and
+  units that can never fit the chosen container type (door / oversize /
+  single unit over payload), are reported as not packed in any container
+  with the reason.
+  整批货物会按所选柜型依次装入多个集装箱：第 1 柜装满后，
+  剩余货物自动进入第 2、3…柜，直到全部装完。顶部横幅显示所需柜数与
+  整批合计；集装箱标签页（#1、#2…，含件数与利用率）可切换查看每柜的
+  3D 方案、图例、统计与检查。货物行显示跨柜已装徽章（如 1500/1500）。
+  装箱规则中的**最多集装箱数**（默认 20）限制规划柜数；达到上限后
+  剩余的货物，以及永远装不进所选柜型的货物（柜门/超尺寸/单件超重），
+  会列明原因并报告为未装入任何集装箱。
 - **3D packing plan 3D 装箱方案** — multi-strategy bin packing rendered with
   Three.js (orbit, Top/Side/Door views, walls and X-ray toggles). The packer
   respects door clearance, payload limit, minimum base support (65%) and
@@ -24,9 +45,11 @@ shipping container, with an instant 3D packing plan and safety checks.
   多策略装箱算法 + Three.js 3D 显示（旋转、俯视/侧视/柜门视角、柜壁与透视开关），
   遵守柜门通过、载重、最小底部支撑（65%）和单件承重限制；
   未装入货物会列明原因，并显示体积利用率与重心。
-- **Checks panel 检查面板** — pass/warn/fail for door clearance, weight
-  limit, base support, top load and completeness.
-  柜门、重量、支撑、承重、完整性五项通过/警告/不通过检查。
+- **Checks panel 检查面板** — per container: pass/warn/fail for door
+  clearance, weight limit, base support, top load and completeness
+  (completeness counts the whole shipment across all containers).
+  每柜检查：柜门、重量、支撑、承重、完整性五项通过/警告/不通过
+  （完整性按全部集装箱的整批货物计算）。
 - **Packing list upload 装箱单上传** — Excel (.xlsx) and CSV. Columns are
   auto-matched from English or Chinese headers, with cm/mm/m/inch and
   kg/g/lb/t unit detection, title/total-row skipping, and a preview where the
@@ -46,16 +69,20 @@ shipping container, with an instant 3D packing plan and safety checks.
   Chinese.
   EN / 中文 / EN+中文 切换（默认双语，自动记忆），适用于界面与 Excel 导出；
   PDF 装箱单因字体限制仅提供英文。
-- **Export 导出** — Excel workbook (Summary / Cargo / Placements / Checks /
-  Couriers sheets) and a PDF load sheet with a 3D snapshot.
-  Excel 工作簿（汇总/货物/摆放/检查/比价）与带 3D 截图的 PDF 装箱单。
+- **Export 导出** — Excel workbook (Summary with per-container breakdown /
+  Cargo with packed totals and per-container distribution / Placements with
+  container number / Checks per container / Couriers) and a PDF load sheet
+  covering every container, with a 3D snapshot of the selected container.
+  Excel 工作簿（汇总含每柜明细/货物含已装合计与每柜分布/摆放含柜号/
+  每柜检查/比价）与覆盖全部集装箱的 PDF 装箱单（附所选集装箱的 3D 截图）。
 - **Courier comparison 快递/货代比价** — enter quotes you received
-  (carrier, price, transit days); the tool ranks cheapest/fastest and shows
+  (carrier, price, transit days); pricing uses the whole shipment totals
+  across all containers. The tool ranks cheapest/fastest and shows
   cost per CBM and per chargeable kg
   (chargeable kg = max(actual kg, CBM × 167)). No live rates are fetched.
-  填入收到的报价（承运商、价格、时效），自动排名最便宜/最快，
-  并计算每 CBM 与每计费公斤成本（计费重 = max(实际重, CBM × 167)）。
-  不获取实时运价。
+  填入收到的报价（承运商、价格、时效），按全部集装箱的整批合计计价，
+  自动排名最便宜/最快，并计算每 CBM 与每计费公斤成本
+  （计费重 = max(实际重, CBM × 167)）。不获取实时运价。
 
 ## Run locally 本地运行
 

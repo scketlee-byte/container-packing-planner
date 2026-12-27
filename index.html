@@ -55,6 +55,13 @@
     </div>
     <p id="containerInfo" class="muted"></p>
 
+    <h2 data-i18n="packingRules">Packing rules</h2>
+    <label class="field">
+      <span data-i18n="maxContainers">Max containers</span>
+      <input type="number" id="maxContainers" value="20" min="1" max="200" step="1">
+    </label>
+    <p class="muted" data-i18n="maxContainersHint"></p>
+
     <div class="section-head">
       <h2 data-i18n="cargo">Cargo</h2>
       <div class="btn-row">
@@ -98,13 +105,17 @@
         <label class="check"><input type="checkbox" id="chkXray"> <span data-i18n="xray">X-ray</span></label>
       </div>
     </div>
+    <div id="summaryBanner" class="summary-banner" role="status"></div>
+    <div id="containerTabs" class="container-tabs" role="tablist"></div>
     <div id="scene"></div>
     <p id="pickedInfo" class="muted"></p>
+    <h2 id="legendTitle" data-i18n="legend">Legend</h2>
+    <div id="legend" class="legend"></div>
 
-    <h2 data-i18n="stats">Statistics</h2>
+    <h2 id="statsTitle" data-i18n="stats">Statistics</h2>
     <div id="stats" class="stats"></div>
 
-    <h2 data-i18n="checks">Checks</h2>
+    <h2 id="checksTitle" data-i18n="checks">Checks</h2>
     <div id="checks" class="checks"></div>
 
     <h2 data-i18n="unpacked">Unpacked units</h2>
