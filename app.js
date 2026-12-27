@@ -1,7 +1,8 @@
 'use strict';
 /* Container Packing Planner 集装箱装箱规划
    Standalone static web app: container selection, carton/pallet cargo,
-   multi-container 3D packing plans with door/weight/support/top-load
+   multi-container 3D packing plans (same item name loaded together)
+   with door/weight/support/top-load
    checks, packing-list import (Excel/CSV, English/Chinese headers),
    Excel/PDF export and courier quote comparison.
    No build step; open via any static server. */
@@ -40,6 +41,16 @@ var I18N = {
   maxContainers: ['Max containers', '最多集装箱数'],
   maxContainersHint: ['Cargo continues into container 2, 3, … until everything is loaded or this limit is reached.',
                       '货物会依次装入第 2、3…个集装箱，直到全部装完或达到此上限。'],
+  groupSameName: ['Keep same item name together', '同品名货物集中装载'],
+  groupSameNameHint: ['Cartons with the same item name load in one container; a group larger than one container fills consecutive containers. Turn off for maximum fill, which may need fewer containers.',
+                      '同品名货物装入同一集装箱；一组货物超过一个集装箱时依次装满连续的集装箱。关闭则按最大装载率装箱，可能减少柜数。'],
+  groupCheck: ['Same item together', '同品名集中'],
+  groupRule: ['Same item name loaded together', '同品名货物集中装载'],
+  groupOk: ['each item name in one container', '每个品名都在同一集装箱'],
+  groupSplit: ['split across consecutive containers (group larger than one container)',
+               '分装于连续集装箱（该组货物超过一个集装箱）'],
+  groupOffDetail: ['grouping off — maximum fill', '已关闭集中装载 — 最大装载率'],
+  groupOn: ['On', '开'], groupOffState: ['Off', '关'],
   containerCount: ['Containers needed', '所需集装箱'],
   allContainers: ['all containers', '全部集装箱'],
   legend: ['Legend', '图例'], packed: ['Packed', '已装'],
@@ -124,6 +135,7 @@ var state = {
   containerType: '40HQ',
   custom: { L: 1203, W: 235, H: 270, doorW: 234, doorH: 258, payload: 26500 },
   maxContainers: 20,
+  keepSameNameTogether: true,
   activeContainer: 0,
   cargo: starterCargo(),
   couriers: [
@@ -303,8 +315,12 @@ function bestRun(units, box) {
     { sort: function (a, b) { return b.item.H - a.item.H || vol(b) - vol(a); }, mode: 'bestfit' }
   ];
   // Identical units pack the same under every ordering; run one strategy.
+  var signature = function (u) {
+    var i = u.item;
+    return [i.L, i.W, i.H, i.weight, i.maxTopLoad || 0, i.type, i.rotate].join('|');
+  };
   var identical = units.length > 0 && units.every(function (u) {
-    return u.itemIndex === units[0].itemIndex;
+    return signature(u) === signature(units[0]);
   });
   if (identical) strategies = strategies.slice(0, 1);
   var best = null;
@@ -350,13 +366,110 @@ function packCargo(cargo, box) {
   result.totalVolume = totals.totalVolume;
   return result;
 }
+// Normalised item-name key for grouping: case and extra spaces ignored.
+// Blank names group per cargo line, so unnamed lines are not forced together.
+function normalizeItemName(name, itemIndex) {
+  var key = String(name == null ? '' : name).trim().replace(/\s+/g, ' ').toLowerCase();
+  return key || ('\u0000line-' + itemIndex);
+}
+// Group units by item name, in first-appearance order. The same name may
+// appear on several cargo / packing-list lines; those units form one group.
+function groupUnitsByName(units) {
+  var groups = [], byKey = {};
+  units.forEach(function (unit) {
+    var key = normalizeItemName(unit.item.name, unit.itemIndex);
+    if (!byKey[key]) {
+      byKey[key] = { key: key, name: unit.item.name, units: [] };
+      groups.push(byKey[key]);
+    }
+    byKey[key].units.push(unit);
+  });
+  return groups;
+}
+function unitsVolume(units) {
+  return units.reduce(function (sum, u) { return sum + u.item.L * u.item.W * u.item.H; }, 0);
+}
+function unitsWeight(units) {
+  return units.reduce(function (sum, u) { return sum + u.item.weight; }, 0);
+}
+// Grouped multi-container pack: each name group loads as one block in a
+// single container. A group that does not fit whole in the current
+// container waits intact for the next one while later whole groups fill
+// the gap. A group is split only when it is larger than one container;
+// then it fills consecutive containers before the next item starts.
+function packGrouped(groups, box, max) {
+  var pending = groups.map(function (g) {
+    return { key: g.key, name: g.name, units: g.units.slice() };
+  });
+  var boxVolume = box.L * box.W * box.H;
+  var runs = [];
+  while (pending.length && runs.length < max) {
+    var current = [], currentRun = null, accepted = [], partial = null;
+    for (var gi = 0; gi < pending.length; gi++) {
+      var group = pending[gi];
+      var trialUnits = current.concat(group.units);
+      // Whole group cannot fit alongside what is already accepted:
+      // defer it intact without a trial pack.
+      if (current.length &&
+          (unitsVolume(trialUnits) > boxVolume + 1e-6 ||
+           unitsWeight(trialUnits) > box.payload + 1e-6)) continue;
+      var trial = bestRun(trialUnits, box);
+      if (trial.placed.length === trialUnits.length) {
+        current = trialUnits;
+        currentRun = trial;
+        accepted.push(group);
+        continue;
+      }
+      if (!current.length) {
+        // The group alone is larger than one container: fill this
+        // container with part of it only; the rest continues in the
+        // next container before any other item starts.
+        currentRun = trial;
+        partial = { group: group, remaining: trial.unpacked.map(function (u) { return u.unit; }) };
+        break;
+      }
+      // Otherwise defer the whole group and try later groups as filler.
+    }
+    if (!currentRun || !currentRun.placed.length) break; // safety net
+    runs.push(currentRun);
+    pending = pending.filter(function (g) { return accepted.indexOf(g) === -1; });
+    if (partial) partial.group.units = partial.remaining;
+  }
+  var remaining = [];
+  pending.forEach(function (g) { remaining = remaining.concat(g.units); });
+  return { runs: runs, remaining: remaining };
+}
+// Which name groups ended up split across containers (1-based numbers).
+function groupingReport(cargo, containers, enabled) {
+  var byKey = {}, order = [];
+  containers.forEach(function (c) {
+    c.placed.forEach(function (p) {
+      var item = cargo[p.itemIndex] || { name: p.name };
+      var key = normalizeItemName(item.name, p.itemIndex);
+      if (!byKey[key]) {
+        byKey[key] = { name: item.name, containers: [], units: 0 };
+        order.push(byKey[key]);
+      }
+      if (byKey[key].containers.indexOf(c.index + 1) === -1) {
+        byKey[key].containers.push(c.index + 1);
+      }
+      byKey[key].units++;
+    });
+  });
+  return {
+    enabled: !!enabled,
+    splits: order.filter(function (g) { return g.containers.length > 1; })
+  };
+}
 // Multi-container pack: container 1 fills first, leftover units continue
 // into container 2, 3, ... until everything is loaded or maxContainers
 // is reached. Units that can never fit this container type are reported
 // separately instead of looping.
-function packShipment(cargo, box, maxContainers) {
+function packShipment(cargo, box, maxContainers, options) {
   var max = Math.floor(maxContainers);
   if (!(max >= 1)) max = 20;
+  var keepTogether = options === true ||
+    !!(options && options.keepSameNameTogether);
   var units = expandUnits(cargo);
   var totals = cargoTotals(cargo);
   var doorFail = cargo.filter(function (item) { return item.qty > 0 && !fitsDoor(item, box); });
@@ -367,15 +480,24 @@ function packShipment(cargo, box, maxContainers) {
     else remaining.push(unit);
   });
   var containers = [];
-  while (remaining.length && containers.length < max) {
-    var run = bestRun(remaining, box);
-    if (!run.placed.length) break; // safety: should not happen for fittable units
+  function addContainer(run) {
     var idx = containers.length;
     run.placed.forEach(function (p) { p.containerIndex = idx; });
     var summary = summariseRun(run, box, doorFail);
     summary.index = idx;
     containers.push(summary);
-    remaining = run.unpacked.map(function (u) { return u.unit; });
+  }
+  if (keepTogether) {
+    var grouped = packGrouped(groupUnitsByName(remaining), box, max);
+    grouped.runs.forEach(addContainer);
+    remaining = grouped.remaining;
+  } else {
+    while (remaining.length && containers.length < max) {
+      var run = bestRun(remaining, box);
+      if (!run.placed.length) break; // safety: should not happen for fittable units
+      addContainer(run);
+      remaining = run.unpacked.map(function (u) { return u.unit; });
+    }
   }
   var limitHit = remaining.length > 0 && containers.length >= max;
   var leftover = remaining.map(function (unit) {
@@ -397,16 +519,20 @@ function packShipment(cargo, box, maxContainers) {
     });
   });
   var needed = containers.filter(function (c) { return c.placed.length > 0; }).length;
+  var grouping = groupingReport(cargo, containers, keepTogether);
   containers.forEach(function (c) {
     c.shipmentPacked = placed.length;
     c.shipmentTotal = totals.totalUnits;
     c.containerCount = needed;
+    c.grouping = grouping;
   });
   var boxVolume = box.L * box.W * box.H;
   return {
     containers: containers,
     containerCount: needed,
     maxContainers: max,
+    keepSameNameTogether: keepTogether,
+    grouping: grouping,
     limitHit: limitHit,
     placed: placed,
     unpacked: neverFit.concat(leftover),
@@ -643,6 +769,14 @@ function containersNeededText(n) {
   if (langMode === 'zh') return zh;
   return en + ' ' + zh;
 }
+// Localised detail for the grouping rule: off / all together / split names.
+function groupingDetail(grouping) {
+  if (!grouping || !grouping.enabled) return t('groupOffDetail');
+  if (!grouping.splits.length) return t('groupOk');
+  return grouping.splits.map(function (g) {
+    return g.name + ' (#' + g.containers.join(', #') + ')';
+  }).join(', ') + ' — ' + t('groupSplit');
+}
 function renderBanner() {
   var r = state.result, el = $('summaryBanner');
   if (!r) { el.textContent = ''; return; }
@@ -652,8 +786,12 @@ function renderBanner() {
   if (r.unpacked.length) {
     text += ' · ' + t('notPackedAny') + ': ' + fmt(r.unpacked.length);
   }
-  el.textContent = text;
-  el.classList.toggle('warn', r.unpacked.length > 0);
+  var note = r.grouping && r.grouping.enabled
+    ? t('groupRule') + ' · ' + groupingDetail(r.grouping)
+    : t('groupOffDetail');
+  el.innerHTML = esc(text) + '<div class="banner-note">' + esc(note) + '</div>';
+  el.classList.toggle('warn',
+    r.unpacked.length > 0 || !!(r.grouping && r.grouping.splits.length));
 }
 function renderTabs() {
   var r = state.result;
@@ -740,6 +878,13 @@ function checkRows(result, box) {
     status: result.maxTopRatio > 1 ? 'fail' : (result.maxTopRatio > 0.8 ? 'warn' : 'pass'),
     detail: result.maxTopRatio > 0 ? 'max ' + fmt(result.maxTopRatio * 100) + '%' : '—'
   });
+  if (result.grouping) {
+    rows.push({
+      label: t('groupCheck'),
+      status: result.grouping.enabled && result.grouping.splits.length ? 'warn' : 'pass',
+      detail: groupingDetail(result.grouping)
+    });
+  }
   var shipPacked = result.shipmentPacked != null ? result.shipmentPacked : result.placed.length;
   var shipTotal = result.shipmentTotal != null ? result.shipmentTotal : result.totalUnits;
   rows.push({
@@ -978,6 +1123,8 @@ function exportExcel() {
     [t('containerType'), containerTypeLabel()],
     [t('containerCount'), r.containerCount],
     [t('maxContainers'), r.maxContainers],
+    [t('groupSameName'), r.grouping && r.grouping.enabled ? t('groupOn') : t('groupOffState')],
+    [t('groupCheck'), groupingDetail(r.grouping)],
     [t('internal') + ' (cm)', fmt(box.L, 1) + ' x ' + fmt(box.W, 1) + ' x ' + fmt(box.H, 1)],
     [t('door') + ' (cm)', fmt(box.doorW) + ' x ' + fmt(box.doorH)],
     [t('payload') + ' (kg)', box.payload],
@@ -1066,6 +1213,9 @@ function exportPdf() {
        '  Door ' + fmt(box.doorW) + ' x ' + fmt(box.doorH) + ' cm' +
        '  Payload ' + fmt(box.payload) + ' kg');
   line('Containers needed: ' + r.containerCount + ' (max ' + r.maxContainers + ')');
+  line('Keep same item name together: ' +
+       (r.grouping && r.grouping.enabled ? 'ON' : 'OFF') +
+       ' - ' + groupingDetail(r.grouping));
   line('Packed ' + r.placed.length + ' / ' + r.totalUnits + ' units, ' +
        fmt(r.packedVolume / 1e6, 2) + ' CBM, ' +
        fmt(r.packedWeight) + ' kg packed / ' + fmt(r.totalWeight) + ' kg total');
@@ -1126,7 +1276,8 @@ function exportPdf() {
 // ---------------------------------------------------------------- wiring
 var repackTimer = null;
 function repack() {
-  state.result = packShipment(state.cargo, currentContainer(), state.maxContainers);
+  state.result = packShipment(state.cargo, currentContainer(), state.maxContainers,
+    { keepSameNameTogether: state.keepSameNameTogether });
   if (state.activeContainer >= state.result.containers.length) {
     state.activeContainer = state.result.containers.length - 1;
   }
@@ -1160,6 +1311,11 @@ function rerenderAll() {
 function init() {
   try { langMode = localStorage.getItem('cpp-lang') || 'both'; } catch (e) { langMode = 'both'; }
   if (['en', 'zh', 'both'].indexOf(langMode) === -1) langMode = 'both';
+  try {
+    state.keepSameNameTogether =
+      localStorage.getItem('cpp-group-same-name') !== '0';
+  } catch (e) { state.keepSameNameTogether = true; }
+  $('chkGroupSameName').checked = state.keepSameNameTogether;
   initThree();
   $('pickedInfo').textContent = t('clickHint');
   rerenderAll();
@@ -1182,6 +1338,15 @@ function init() {
     var n = Math.floor(parseFloat(ev.target.value));
     state.maxContainers = n >= 1 ? Math.min(n, 200) : 20;
     repackSoon();
+  });
+  $('chkGroupSameName').addEventListener('change', function (ev) {
+    state.keepSameNameTogether = ev.target.checked;
+    try {
+      localStorage.setItem('cpp-group-same-name',
+        state.keepSameNameTogether ? '1' : '0');
+    } catch (e) { /* ignore */ }
+    state.activeContainer = 0;
+    repack();
   });
   $('containerTabs').addEventListener('click', function (ev) {
     var idx = ev.target.getAttribute('data-container');
@@ -1299,6 +1464,7 @@ if (typeof document !== 'undefined') {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     CONTAINERS: CONTAINERS, packCargo: packCargo, packShipment: packShipment,
+    normalizeItemName: normalizeItemName, groupUnitsByName: groupUnitsByName,
     fitsDoor: fitsDoor, neverFitReason: neverFitReason,
     findHeaderRow: findHeaderRow, autoMapping: autoMapping,
     rowsToCargo: rowsToCargo, templateSheets: templateSheets,
