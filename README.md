@@ -39,25 +39,30 @@ container until the whole packing list is loaded.
   会列明原因并报告为未装入任何集装箱。
 - **Same item name together 同品名货物集中装载** — cartons/units sharing
   the same item name (case and extra spaces ignored, including the same
-  name on several packing-list lines) load as one block in a single
-  container. A group that does not fit whole in the current container
-  waits intact for the next one while other whole items fill the gap; a
-  name is split only when the whole group is larger than one container,
-  and then it fills consecutive containers before the next item starts.
-  The **Keep same item name together 同品名货物集中装载** toggle in
-  Packing rules (on by default, remembered) can be turned off for
-  maximum fill, since keeping groups whole can occasionally need an
-  extra container. The banner, the "Same item together" check and the
-  Excel/PDF exports state the rule and name any unavoidable split.
+  name on several packing-list lines) load together as one consecutive
+  block. A container is **not** limited to a single item name: after one
+  name finishes, the balance space continues loading the next item name
+  in the same container — whole if it fits, otherwise part of it loads
+  there and its remainder loads first in the next container. So splits
+  are always consecutive and at most one name continues across a
+  container boundary. Example: three item names of 300 cartons each
+  (60×40×40) in a 40HQ pack into 2 containers, not 3 single-name
+  containers. The **Keep same item name together 同品名货物集中装载**
+  toggle in Packing rules (on by default, remembered) can be turned off
+  for maximum fill ignoring item names. The banner, the "Same item
+  together" check and the Excel/PDF exports state the rule and name any
+  item continuing into the next container.
   同品名的货物（忽略大小写与多余空格，包括装箱单中多行同品名）
-  作为一整组装入同一集装箱；一组货物装不进当前集装箱时，
-  整组等到下一个集装箱，由其他整组货物填补空位；
-  只有当整组货物超过一个集装箱时才分装，并依次装满连续的集装箱，
-  然后才装下一种货物。装箱规则中的**同品名货物集中装载**开关
-  （默认开启，自动记忆）可关闭以按最大装载率装箱，
-  因为保持整组集中偶尔会多用一个集装箱。
+  作为一整组连续装载。一个集装箱**不限于**只装一种品名：
+  一种品名装完后，剩余空间继续在同一集装箱装入下一种品名货物——
+  能整组装下则整组装入，否则先装入一部分，
+  剩余部分在下一个集装箱优先装入。因此分装始终是连续的，
+  且最多只有一种品名跨柜延续。例如三种品名各 300 箱（60×40×40）
+  装 40HQ 只需 2 个集装箱，而不是 3 个单品名集装箱。
+  装箱规则中的**同品名货物集中装载**开关（默认开启，自动记忆）
+  可关闭，改为忽略品名按最大装载率装箱。
   横幅、「同品名集中」检查以及 Excel/PDF 导出都会说明该规则，
-  并列明任何不可避免的分装。
+  并列明任何延续到下一个集装箱的品名。
 - **3D packing plan 3D 装箱方案** — multi-strategy bin packing rendered with
   Three.js (orbit, Top/Side/Door views, walls and X-ray toggles). The packer
   respects door clearance, payload limit, minimum base support (65%) and
@@ -68,11 +73,11 @@ container until the whole packing list is loaded.
   未装入货物会列明原因，并显示体积利用率与重心。
 - **Checks panel 检查面板** — per container: pass/warn/fail for door
   clearance, weight limit, base support, top load, same item together
-  (warns and names any group split across consecutive containers because
-  it is larger than one container) and completeness
+  (names any item continuing into the next container after the balance
+  space was filled) and completeness
   (completeness counts the whole shipment across all containers).
   每柜检查：柜门、重量、支撑、承重、同品名集中
-  （整组超过一个集装箱而分装于连续集装箱时警告并列明品名）、
+  （列明填满剩余空间后延续到下一个集装箱的品名）、
   完整性六项通过/警告/不通过
   （完整性按全部集装箱的整批货物计算）。
 - **Packing list upload 装箱单上传** — Excel (.xlsx) and CSV. Columns are
@@ -171,9 +176,11 @@ combined size column such as `60x40x40`. Weight may be per unit
   也可在导入预览中修正。
 - Title rows and total rows （合计/总计/Total) are skipped automatically.
   标题行与合计行会自动跳过。
-- Lines with the same Item Name load together in one container (see
+- Lines with the same Item Name load together as one block, and balance
+  space in a container continues with the next item name (see
   "Same item name together" above).
-  品名相同的行会集中装入同一集装箱（见上文「同品名货物集中装载」）。
+  品名相同的行会作为一整组集中装载，集装箱剩余空间会继续装入
+  下一种品名（见上文「同品名货物集中装载」）。
 - For CSV, save with UTF-8 encoding so Chinese headers read correctly.
   CSV 请用 UTF-8 编码保存，以免中文表头乱码。
 

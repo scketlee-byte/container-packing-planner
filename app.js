@@ -42,14 +42,15 @@ var I18N = {
   maxContainersHint: ['Cargo continues into container 2, 3, … until everything is loaded or this limit is reached.',
                       '货物会依次装入第 2、3…个集装箱，直到全部装完或达到此上限。'],
   groupSameName: ['Keep same item name together', '同品名货物集中装载'],
-  groupSameNameHint: ['Cartons with the same item name load in one container; a group larger than one container fills consecutive containers. Turn off for maximum fill, which may need fewer containers.',
-                      '同品名货物装入同一集装箱；一组货物超过一个集装箱时依次装满连续的集装箱。关闭则按最大装载率装箱，可能减少柜数。'],
+  groupSameNameHint: ['Cartons with the same item name load together as one block. If the container still has balance space, loading continues with the next item name in the same container — whole if it fits, otherwise part of it loads there and the remainder loads first in the next container. One container may hold several item names. Turn off for maximum fill ignoring item names.',
+                      '同品名货物作为一整组集中装载；集装箱仍有剩余空间时，继续在同一集装箱装入下一种品名货物——能整组装下则整组装入，否则先装入一部分，剩余部分在下一个集装箱优先装入。一个集装箱可装多种品名。关闭则忽略品名按最大装载率装箱。'],
   groupCheck: ['Same item together', '同品名集中'],
-  groupRule: ['Same item name loaded together', '同品名货物集中装载'],
-  groupOk: ['each item name in one container', '每个品名都在同一集装箱'],
-  groupSplit: ['split across consecutive containers (group larger than one container)',
-               '分装于连续集装箱（该组货物超过一个集装箱）'],
-  groupOffDetail: ['grouping off — maximum fill', '已关闭集中装载 — 最大装载率'],
+  groupRule: ['Same item name loaded together; balance space continues with the next item name',
+              '同品名集中装载，剩余空间继续装下一种品名'],
+  groupOk: ['each item name loaded together as one block', '每个品名都作为一整组集中装载'],
+  groupSplit: ['continues into the next container (balance space filled first)',
+               '延续到下一个集装箱（先填满剩余空间）'],
+  groupOffDetail: ['grouping off — maximum fill ignoring item names', '已关闭集中装载 — 忽略品名按最大装载率装箱'],
   groupOn: ['On', '开'], groupOffState: ['Off', '关'],
   containerCount: ['Containers needed', '所需集装箱'],
   allContainers: ['all containers', '全部集装箱'],
@@ -392,11 +393,46 @@ function unitsVolume(units) {
 function unitsWeight(units) {
   return units.reduce(function (sum, u) { return sum + u.item.weight; }, 0);
 }
-// Grouped multi-container pack: each name group loads as one block in a
-// single container. A group that does not fit whole in the current
-// container waits intact for the next one while later whole groups fill
-// the gap. A group is split only when it is larger than one container;
-// then it fills consecutive containers before the next item starts.
+// How many of the head group's units can still load into this container
+// alongside `current`? Binary-searches the largest feasible prefix count
+// (feasible = the heuristic packer places current + that prefix in full).
+// Returns { count, run } where run is the packing for that count.
+function maxPartialFill(current, groupUnits, box, boxVolume, hiLimit) {
+  var remVolume = boxVolume - unitsVolume(current);
+  var remWeight = box.payload - unitsWeight(current);
+  // Prefix bound: volume/weight alone cap how many more units can load.
+  var hi = 0, vol = 0, weight = 0;
+  while (hi < groupUnits.length) {
+    var item = groupUnits[hi].item;
+    var v = item.L * item.W * item.H;
+    if (vol + v > remVolume + 1e-6 || weight + item.weight > remWeight + 1e-6) break;
+    vol += v; weight += item.weight; hi++;
+  }
+  if (hiLimit != null) hi = Math.min(hi, hiLimit);
+  var cache = {};
+  function feasible(k) {
+    if (k <= 0) return null;
+    if (!(k in cache)) {
+      var units = current.concat(groupUnits.slice(0, k));
+      var run = bestRun(units, box);
+      cache[k] = run.placed.length === units.length ? run : null;
+    }
+    return cache[k];
+  }
+  var lo = 0;
+  while (lo < hi) {
+    var mid = Math.ceil((lo + hi) / 2);
+    if (feasible(mid)) lo = mid;
+    else hi = mid - 1;
+  }
+  return { count: lo, run: lo > 0 ? cache[lo] : null };
+}
+// Grouped multi-container pack: name groups load in order as consecutive
+// blocks. A container is not limited to a single item name — after one
+// name finishes, balance space continues with the next item name, whole
+// if it fits, otherwise part of it loads here and its remainder loads
+// first in the next container. So splits are always consecutive and at
+// most one name continues across a container boundary.
 function packGrouped(groups, box, max) {
   var pending = groups.map(function (g) {
     return { key: g.key, name: g.name, units: g.units.slice() };
@@ -404,36 +440,46 @@ function packGrouped(groups, box, max) {
   var boxVolume = box.L * box.W * box.H;
   var runs = [];
   while (pending.length && runs.length < max) {
-    var current = [], currentRun = null, accepted = [], partial = null;
-    for (var gi = 0; gi < pending.length; gi++) {
-      var group = pending[gi];
+    var current = [], currentRun = null;
+    while (pending.length) {
+      var group = pending[0];
       var trialUnits = current.concat(group.units);
-      // Whole group cannot fit alongside what is already accepted:
-      // defer it intact without a trial pack.
-      if (current.length &&
-          (unitsVolume(trialUnits) > boxVolume + 1e-6 ||
-           unitsWeight(trialUnits) > box.payload + 1e-6)) continue;
-      var trial = bestRun(trialUnits, box);
-      if (trial.placed.length === trialUnits.length) {
-        current = trialUnits;
-        currentRun = trial;
-        accepted.push(group);
-        continue;
+      var wholePossible =
+        unitsVolume(trialUnits) <= boxVolume + 1e-6 &&
+        unitsWeight(trialUnits) <= box.payload + 1e-6;
+      if (wholePossible) {
+        var trial = bestRun(trialUnits, box);
+        if (trial.placed.length === trialUnits.length) {
+          // Whole next name fits in the balance space: load it and
+          // continue with the following name in the same container.
+          current = trialUnits;
+          currentRun = trial;
+          pending.shift();
+          continue;
+        }
       }
-      if (!current.length) {
-        // The group alone is larger than one container: fill this
-        // container with part of it only; the rest continues in the
-        // next container before any other item starts.
-        currentRun = trial;
-        partial = { group: group, remaining: trial.unpacked.map(function (u) { return u.unit; }) };
-        break;
+      // The next name does not fit whole: fill the balance space with
+      // part of it; the remainder stays at the head of the queue and
+      // loads first in the next container.
+      var partial = maxPartialFill(current, group.units, box, boxVolume,
+        wholePossible ? group.units.length - 1 : null);
+      if (partial.count > 0) {
+        current = current.concat(group.units.slice(0, partial.count));
+        currentRun = partial.run;
+        group.units = group.units.slice(partial.count);
+        if (!group.units.length) pending.shift();
+      } else if (!current.length) {
+        // Safety net: a single fittable unit must always load, so the
+        // queue can never stall on an empty container.
+        current = group.units.slice(0, 1);
+        currentRun = bestRun(current, box);
+        group.units = group.units.slice(1);
+        if (!group.units.length) pending.shift();
       }
-      // Otherwise defer the whole group and try later groups as filler.
+      break; // container is full (or nothing more fits): close it
     }
     if (!currentRun || !currentRun.placed.length) break; // safety net
     runs.push(currentRun);
-    pending = pending.filter(function (g) { return accepted.indexOf(g) === -1; });
-    if (partial) partial.group.units = partial.remaining;
   }
   var remaining = [];
   pending.forEach(function (g) { remaining = remaining.concat(g.units); });
@@ -790,8 +836,9 @@ function renderBanner() {
     ? t('groupRule') + ' · ' + groupingDetail(r.grouping)
     : t('groupOffDetail');
   el.innerHTML = esc(text) + '<div class="banner-note">' + esc(note) + '</div>';
-  el.classList.toggle('warn',
-    r.unpacked.length > 0 || !!(r.grouping && r.grouping.splits.length));
+  // A name continuing into the next container is the intended rule
+  // (balance space filled first), so only unpacked units warn.
+  el.classList.toggle('warn', r.unpacked.length > 0);
 }
 function renderTabs() {
   var r = state.result;
@@ -881,7 +928,9 @@ function checkRows(result, box) {
   if (result.grouping) {
     rows.push({
       label: t('groupCheck'),
-      status: result.grouping.enabled && result.grouping.splits.length ? 'warn' : 'pass',
+      // Continuing into the next container after filling the balance
+      // space is the rule working as intended, not a warning.
+      status: 'pass',
       detail: groupingDetail(result.grouping)
     });
   }
@@ -1124,7 +1173,7 @@ function exportExcel() {
     [t('containerCount'), r.containerCount],
     [t('maxContainers'), r.maxContainers],
     [t('groupSameName'), r.grouping && r.grouping.enabled ? t('groupOn') : t('groupOffState')],
-    [t('groupCheck'), groupingDetail(r.grouping)],
+    [t('groupRule'), groupingDetail(r.grouping)],
     [t('internal') + ' (cm)', fmt(box.L, 1) + ' x ' + fmt(box.W, 1) + ' x ' + fmt(box.H, 1)],
     [t('door') + ' (cm)', fmt(box.doorW) + ' x ' + fmt(box.doorH)],
     [t('payload') + ' (kg)', box.payload],
@@ -1216,6 +1265,12 @@ function exportPdf() {
   line('Keep same item name together: ' +
        (r.grouping && r.grouping.enabled ? 'ON' : 'OFF') +
        ' - ' + groupingDetail(r.grouping));
+  if (r.grouping && r.grouping.enabled) {
+    line('Rule: same item name loaded together as one block; balance space ' +
+         'continues with the next item name in the same container (whole if ' +
+         'it fits, otherwise part loads there and the remainder loads ' +
+         'first in the next container).');
+  }
   line('Packed ' + r.placed.length + ' / ' + r.totalUnits + ' units, ' +
        fmt(r.packedVolume / 1e6, 2) + ' CBM, ' +
        fmt(r.packedWeight) + ' kg packed / ' + fmt(r.totalWeight) + ' kg total');
